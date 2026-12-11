@@ -43,6 +43,33 @@ impl SnoozedCall {
         }
     }
 
+    /// A call a page named keeps the minute, since another tab holding the
+    /// microphone is not this call returning; an app's own call ends after
+    /// the short absence, so the next meeting joined in that app is offered.
+    fn absence_grace(&self) -> Duration {
+        if self.is_app_call() {
+            APP_ABSENT_FOR_RESET
+        } else {
+            ABSENT_FOR_RESET
+        }
+    }
+
+    /// An app call whose offer timed out (#1267) re-offers once it has been
+    /// off the microphone, not on the first poll after the capsule closes: a
+    /// microphone that flaps must not spin the offer.
+    fn timed_out_grace(&self) -> Duration {
+        if self.is_app_call() {
+            APP_ABSENT_FOR_RESET
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// The call is an app's own, with no page naming which call it is.
+    fn is_app_call(&self) -> bool {
+        self.application.is_some() && self.call.is_none()
+    }
+
     fn is_application_snoozed(&self, canonical_bundle_id: &str) -> bool {
         self.application.as_deref() == Some(canonical_bundle_id) && self.call.is_none()
     }
@@ -56,6 +83,12 @@ impl SnoozedCall {
             && !(self.call.is_some() && candidate.call.is_some() && self.call != candidate.call)
     }
 }
+
+/// How long an app's own call must be off the microphone before the next
+/// call in it counts as a new call: joining the next meeting in Teams or
+/// Zoom is ordinary, and with no page naming the call nothing else can
+/// tell two of them apart.
+const APP_ABSENT_FOR_RESET: Duration = Duration::from_secs(20);
 
 /// Lifecycle of the snoozed call and its optional open Ask offer panel.
 #[derive(Default)]
@@ -106,9 +139,10 @@ impl Snooze {
     fn absence_grace(&self) -> Option<Duration> {
         match self {
             Self::Clear => None,
-            Self::Offered { .. } | Self::Kept(_) => Some(ABSENT_FOR_RESET),
+            Self::Offered { .. } => Some(ABSENT_FOR_RESET),
+            Self::Kept(call) => Some(call.absence_grace()),
             Self::Stopped(_) => Some(CALL_ENDED_AFTER),
-            Self::TimedOut(_) => Some(Duration::ZERO),
+            Self::TimedOut(call) => Some(call.timed_out_grace()),
         }
     }
 }

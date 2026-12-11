@@ -3377,6 +3377,29 @@ mod tests {
     }
 
     #[test]
+    fn an_app_call_is_offered_again_after_its_short_absence() {
+        // Teams and Slack keep no page naming the call, so a call and the next
+        // call in the same app look alike: the short absence is what tells
+        // them apart, and the full minute would swallow the next one.
+        let slack = slack_huddle();
+        let mut watch = Watch::new();
+        assert_eq!(
+            watch.stable(&slack, &[]),
+            Some(Detection::Offer(slack.clone()))
+        );
+        let id = watch.detector.open_offer().unwrap();
+        watch.detector.offer_timed_out(id);
+        // Its microphone never leaves: this is still the same call.
+        assert!(watch.run(Some(&slack), &[], 30_000).is_empty());
+        // Off the microphone past the short absence: the next call is offered.
+        assert!(watch.run(None, &[], 21_000).is_empty());
+        assert_eq!(
+            watch.stable(&slack, &[]),
+            Some(Detection::Offer(slack.clone()))
+        );
+    }
+
+    #[test]
     fn withdraw_offer_retires_only_the_panel_while_keeping_the_snooze() {
         let slack = slack_huddle();
         let mut watch = Watch::new();
@@ -3391,8 +3414,10 @@ mod tests {
         assert_eq!(watch.detector.take_withdrawn_offers(), vec![id]);
         assert_eq!(watch.detector.withdraw_offer(), None);
 
-        // Call stays snoozed for the full minute after its panel closes.
-        assert!(watch.run(None, &[], 30_000).is_empty());
+        // The call stays snoozed for its app's short absence after its panel
+        // closes: 15 s is still inside it, and the call returning is the same
+        // call, not a new one.
+        assert!(watch.run(None, &[], 15_000).is_empty());
         assert!(watch.run(Some(&slack), &[], 5_000).is_empty());
     }
 }

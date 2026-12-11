@@ -36,6 +36,9 @@ use objc2_core_foundation::{CFRetained, CFString};
 use objc2_foundation::NSString;
 
 mod catalog;
+#[cfg(target_os = "linux")]
+#[path = "microphone_activity/pwa.rs"]
+pub(crate) mod pwa;
 #[cfg(target_os = "macos")]
 use catalog::is_helper_bundle_id;
 pub(crate) use catalog::{canonical_application_name, canonical_bundle_id_for, is_browser_id};

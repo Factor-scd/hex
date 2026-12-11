@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::Value;
 
-use super::{ActiveMicrophoneApplication, deduplicated};
+use super::{ActiveMicrophoneApplication, deduplicated, pwa};
 
 const INPUT_STREAM: &str = "Stream/Input/Audio";
 const OUTPUT_STREAM: &str = "Stream/Output/Audio";
@@ -152,6 +152,16 @@ impl Graph {
     }
 
     fn microphone_users(&self, own_pid: i32) -> Vec<ActiveMicrophoneApplication> {
+        self.microphone_users_with(own_pid, pwa::web_app)
+    }
+
+    /// [`Self::microphone_users`] with the web-app lookup given, so a test
+    /// names a web app without starting a browser.
+    fn microphone_users_with(
+        &self,
+        own_pid: i32,
+        web_app: impl Fn(i32) -> Option<pwa::WebApp>,
+    ) -> Vec<ActiveMicrophoneApplication> {
         let applications = self
             .nodes
             .values()
@@ -165,7 +175,23 @@ impl Graph {
                 let process = node.process.or(&client);
                 let pid = process.pid?;
                 let binary = process.binary?;
-                (pid != own_pid).then(|| ActiveMicrophoneApplication {
+                if pid == own_pid {
+                    return None;
+                }
+                // A Chromium browser's installed web app, such as the Teams
+                // PWA, is the app it stands in for rather than the browser:
+                // the capture stream names the browser, whose process was
+                // started with the web app's `--app-id`.
+                if pwa::is_chromium_binary(&binary)
+                    && let Some(app) = web_app(pid)
+                {
+                    return Some(ActiveMicrophoneApplication {
+                        pid,
+                        name: app.name,
+                        bundle_id: app.canonical_bundle_id.to_owned(),
+                    });
+                }
+                Some(ActiveMicrophoneApplication {
                     pid,
                     name: process.name.unwrap_or_else(|| binary.clone()),
                     bundle_id: binary,
@@ -556,7 +582,7 @@ mod tests {
         ] {
             graph.apply(&object);
         }
-        let users = graph.microphone_users(7);
+        let users = graph.microphone_users_with(7, |_| None);
         let binaries = users
             .iter()
             .map(|user| user.bundle_id.as_str())
@@ -566,7 +592,7 @@ mod tests {
         assert_eq!(users[0].pid, 45);
 
         graph.apply(&json!({"id": 1, "info": null}));
-        let users = graph.microphone_users(7);
+        let users = graph.microphone_users_with(7, |_| None);
         assert_eq!(users.len(), 1);
     }
 
@@ -829,10 +855,53 @@ mod tests {
         assert!(!graph.playing_output("com.hnc.Discord"), "suspended");
         assert!(!graph.playing_output("com.google.Chrome"), "capturing");
         let users = graph
-            .microphone_users(7)
+            .microphone_users_with(7, |_| None)
             .into_iter()
             .map(|user| user.bundle_id)
             .collect::<Vec<_>>();
         assert_eq!(users, ["chrome"], "playback is never a microphone user");
+    }
+
+    /// The Teams PWA holds the microphone through Chrome's audio service, a
+    /// child of the process Chrome started with the web app's `--app-id`: the
+    /// call is the Teams app's, not an anonymous browser page.
+    #[test]
+    fn a_chromium_web_app_is_the_app_it_stands_in_for() {
+        let mut graph = Graph::default();
+        graph.apply(&node(
+            1,
+            "running",
+            json!({"media.class": "Stream/Input/Audio", "application.process.binary": "chrome",
+                   "application.process.id": 41, "application.name": "Google Chrome input"}),
+        ));
+        let teams = |pid: i32| {
+            (pid == 41).then(|| pwa::WebApp {
+                canonical_bundle_id: "com.microsoft.teams2",
+                name: "Microsoft Teams (PWA)".into(),
+            })
+        };
+        let users = graph.microphone_users_with(7, teams);
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].bundle_id, "com.microsoft.teams2");
+        assert_eq!(users[0].name, "Microsoft Teams (PWA)");
+        assert_eq!(
+            users[0].canonical_bundle_id(),
+            Some("com.microsoft.teams2"),
+            "the Teams app answers, not the browser"
+        );
+        assert!(!users[0].is_browser());
+        assert_eq!(
+            crate::meeting::detection::candidate_from_microphone(
+                &users[0],
+                &crate::dictation::context::ContextSnapshot::default()
+            )
+            .map(|call| call.source),
+            Some(crate::meeting::detection::MeetingSource::Teams)
+        );
+
+        // A browser page that is not a web app stays the browser's page.
+        let users = graph.microphone_users_with(7, |_| None);
+        assert_eq!(users[0].canonical_bundle_id(), Some("com.google.Chrome"));
+        assert!(users[0].is_browser());
     }
 }

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use crate::app_settings::{MeetingPolicy, MeetingProviderChoice};
 
 use super::{
-    ABSENT_FOR_RESET, CALL_ENDED_AFTER, DROPOUT_GRACE, Detection, MeetingCandidate, MeetingSource,
-    Run, SWITCHED_CALL_MEMORY,
+    ABSENT_FOR_RESET, APP_ABSENT_FOR_RESET, CALL_ENDED_AFTER, DROPOUT_GRACE, Detection,
+    MeetingCandidate, MeetingSource, Run, SWITCHED_CALL_MEMORY,
 };
 
 static NEXT_OFFER_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -40,6 +40,17 @@ impl SnoozedCall {
             application: candidate.application.clone(),
             call: candidate.call.clone(),
             last_present: now,
+        }
+    }
+
+    /// A call a page named keeps the minute, since another tab holding the
+    /// microphone is not this call returning; an app's own call ends after the
+    /// short absence, so the next meeting joined in that app is offered.
+    fn absence_grace(&self) -> Duration {
+        if self.application.is_some() && self.call.is_none() {
+            APP_ABSENT_FOR_RESET
+        } else {
+            ABSENT_FOR_RESET
         }
     }
 
@@ -108,7 +119,8 @@ impl Snooze {
     fn absence_grace(&self) -> Option<Duration> {
         match self {
             Self::Clear => None,
-            Self::Offered { .. } | Self::Kept(_) => Some(ABSENT_FOR_RESET),
+            Self::Offered { .. } => Some(ABSENT_FOR_RESET),
+            Self::Kept(call) => Some(call.absence_grace()),
             Self::Stopped(_) | Self::TimedOut(_) => Some(CALL_ENDED_AFTER),
         }
     }

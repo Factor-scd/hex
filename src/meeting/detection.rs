@@ -28,6 +28,10 @@ const BROWSER_STABLE_FOR: Duration = Duration::from_secs(20);
 /// An offered call stays snoozed until its app has been off the microphone
 /// for about a minute, so one call is offered once.
 const ABSENT_FOR_RESET: Duration = Duration::from_secs(60);
+/// An app's own call, named by no page, ends after a short absence: joining the
+/// next meeting in the same app is ordinary, and nothing else tells the two
+/// apart.
+const APP_ABSENT_FOR_RESET: Duration = Duration::from_secs(20);
 /// About three seconds without the call app on the microphone.
 const CALL_ENDED_AFTER: Duration = Duration::from_secs(3);
 /// Observations further apart than this (a sleeping Mac, a stalled loop) do
@@ -1505,13 +1509,35 @@ mod tests {
     }
 
     #[test]
+    fn an_app_call_is_offered_again_after_its_short_absence() {
+        // A call named by no page and the next call in the same app look alike,
+        // so the absence is the only signal: the minute swallows the next call.
+        let zoom = zoom();
+        let mut watch = Watch::new();
+        assert_eq!(
+            watch.stable(&zoom, &[]),
+            Some(Detection::Offer(zoom.clone()))
+        );
+        watch.detector.withdraw_offer();
+        // Inside the short absence: still this call, not a new one.
+        assert!(watch.run(None, &[], 15_000).is_empty());
+        assert!(watch.run(Some(&zoom), &[], 5_000).is_empty());
+        // Past it: the next call is offered.
+        assert!(watch.run(None, &[], 21_000).is_empty());
+        assert_eq!(
+            watch.stable(&zoom, &[]),
+            Some(Detection::Offer(zoom.clone()))
+        );
+    }
+
+    #[test]
     fn a_brief_microphone_release_does_not_re_offer_the_same_call() {
         let candidate = candidate(MeetingSource::Zoom, "us.zoom.xos", "Zoom meeting");
         let mut watch = Watch::new();
         assert!(watch.run(Some(&candidate), &[], 2_000).is_empty());
         assert_eq!(watch.run(Some(&candidate), &[], 500).len(), 1);
-        // Dismissed or ignored: twenty seconds off the microphone keeps it snoozed.
-        assert!(watch.run(None, &[], 20_000).is_empty());
+        // Dismissed or ignored: a short absence keeps it snoozed.
+        assert!(watch.run(None, &[], 15_000).is_empty());
         assert!(watch.run(Some(&candidate), &[], 5_000).is_empty());
     }
 
@@ -3395,8 +3421,8 @@ mod tests {
         assert_eq!(watch.detector.take_withdrawn_offers(), vec![id]);
         assert_eq!(watch.detector.withdraw_offer(), None);
 
-        // Call stays snoozed for the full minute after its panel closes.
-        assert!(watch.run(None, &[], 30_000).is_empty());
+        // The call stays snoozed for its app's short absence after its panel closes.
+        assert!(watch.run(None, &[], 15_000).is_empty());
         assert!(watch.run(Some(&slack), &[], 5_000).is_empty());
     }
 }
